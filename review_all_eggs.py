@@ -9,7 +9,7 @@ class BatchReview(App):
  def __init__(self,root,video,out):
   self.frame_index=defaultdict(set);self.track_index=defaultdict(set);self.undo_stack=[];self.ready=False
   super().__init__(root,video,out)
-  root.title('All eggs — review automatic trajectories');root.geometry('1240x980');self.canvas.configure(height=580)
+  root.title('All eggs — review automatic trajectories');root.geometry('1240x1020');self.canvas.configure(height=580)
   extra=ttk.Frame(root);extra.pack(fill='x',padx=8,pady=6)
   ttk.Label(extra,text='Tracks (longest first):').pack(side='left')
   self.min_count=tk.StringVar(value='1');self.choice=tk.StringVar();self.picker=ttk.Combobox(extra,textvariable=self.choice,state='readonly',width=48);self.picker.pack(side='left');self.picker.bind('<<ComboboxSelected>>',self.choose_track)

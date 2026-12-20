@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from PIL import Image,ImageTk
 import tkinter as tk
-from tkinter import ttk,messagebox
+from tkinter import ttk,messagebox,filedialog
 
 DEFAULT_VIDEO=r'F:\Inbal\example data 230826 1000\09-24-26\13-00-40.avi'
 cv2.setNumThreads(1)
@@ -84,7 +84,7 @@ class App:
             saved=json.loads(self.file.read_text())
             if saved['video']!=self.identity:raise RuntimeError('Saved session belongs to a different or changed video. Choose another output folder.')
             self.records=saved['records'];self.idx=saved.get('last_frame',0)
-        root.title('Egg and oil detector — review and correct');root.geometry('1230x880')
+        root.title('Egg and oil detector — review and correct');root.geometry('1230x920')
         bar=ttk.Frame(root);bar.pack(fill='x',padx=8,pady=4)
         ttk.Label(bar,text='Egg ID:').pack(side='left');self.id=tk.StringVar(value='1');ttk.Entry(bar,textvariable=self.id,width=5).pack(side='left')
         ttk.Button(bar,text='Load egg ID',command=self.change_id).pack(side='left')
@@ -100,11 +100,42 @@ class App:
         self.focus=tk.StringVar(value='unassessed');ttk.Label(modes,text='Focus:').pack(side='left',padx=10)
         for label,key in [('Unassessed','unassessed'),('Clear','clear'),('Blurred','blurred')]:ttk.Radiobutton(modes,text=label,variable=self.focus,value=key,command=self.set_focus).pack(side='left')
         ttk.Button(modes,text='Clear oil',command=self.clear_oil).pack(side='left',padx=10)
+        self.build_display_controls(root)
         ttk.Label(root,text='Select: click an egg in the full image. Correct: click CENTER then EDGE in either image. Green = egg; orange = oil.').pack()
         self.canvas=tk.Canvas(root,width=1200,height=660,bg='#222');self.canvas.pack(padx=8,pady=5);self.canvas.bind('<Button-1>',self.click)
         self.status=tk.StringVar();ttk.Label(root,textvariable=self.status,wraplength=1190).pack(fill='x',padx=8)
         ttk.Label(root,text='0° opposite the chosen gravity direction; positive clockwise in the image. Automatic angles are proposals; accept only after review.').pack()
         root.protocol('WM_DELETE_WINDOW',self.close);self.load(self.idx)
+    # Display adjustments change only what is shown on screen; detection, tracking and saved data use the original frame.
+    DISPLAY_DEFAULTS=dict(exposure=0.0,brightness=0,contrast=1.0,gamma=1.0)
+    def build_display_controls(self,root):
+        row=ttk.Frame(root);row.pack(fill='x',padx=8)
+        ttk.Label(row,text='Display only:').pack(side='left')
+        self.display={}
+        for name,label,lo,hi,step in [('exposure','Exposure (stops)',-3,3,.1),('brightness','Brightness',-100,100,1),('contrast','Contrast',.2,4,.05),('gamma','Gamma',.2,3,.05)]:
+            ttk.Label(row,text=label).pack(side='left',padx=(8,0))
+            v=tk.DoubleVar(value=self.DISPLAY_DEFAULTS[name]);self.display[name]=v
+            tk.Scale(row,variable=v,from_=lo,to=hi,resolution=step,orient='horizontal',length=110,showvalue=True,command=lambda _:self.redraw()).pack(side='left')
+        self.local_contrast=tk.BooleanVar(value=False)
+        ttk.Checkbutton(row,text='Local contrast (CLAHE)',variable=self.local_contrast,command=self.redraw).pack(side='left',padx=6)
+        ttk.Button(row,text='Reset display',command=self.reset_display).pack(side='left')
+    def reset_display(self):
+        for name,v in self.display.items():v.set(self.DISPLAY_DEFAULTS[name])
+        self.local_contrast.set(False);self.redraw()
+    def redraw(self):
+        if self.frame is not None:self.draw()
+    def display_frame(self):
+        p={k:v.get() for k,v in self.display.items()}
+        im=self.frame
+        if self.local_contrast.get():
+            ycc=cv2.cvtColor(im,cv2.COLOR_BGR2YCrCb)
+            ycc[:,:,0]=cv2.createCLAHE(clipLimit=2.0,tileGridSize=(8,8)).apply(ycc[:,:,0])
+            im=cv2.cvtColor(ycc,cv2.COLOR_YCrCb2BGR)
+        if p==self.DISPLAY_DEFAULTS:return im
+        x=np.arange(256,dtype=np.float64)*2**p['exposure']
+        x=(x-128)*p['contrast']+128+p['brightness']
+        x=255*(np.clip(x,0,255)/255)**(1/p['gamma'])
+        return cv2.LUT(im,np.clip(np.round(x),0,255).astype(np.uint8))
     def key(self):return str(self.id.get()).strip()+':'+str(self.idx)
     def rec(self):return self.records.get(self.key(),dict(egg=None,oil=None,status='unreviewed',focus='unassessed',egg_source='',oil_source=''))
     def put(self,r):self.records[self.key()]=r
@@ -125,7 +156,8 @@ class App:
         self.focus.set(self.rec().get('focus','unassessed'));self.draw()
     def draw(self):
         r=self.rec();h,w=self.frame.shape[:2];self.scale=min(740/w,550/h)
-        full=cv2.resize(self.frame,(round(w*self.scale),round(h*self.scale)))
+        shown=self.display_frame()
+        full=cv2.resize(shown,(round(w*self.scale),round(h*self.scale)))
         def overlay(im,c,color,scale=1,offset=(0,0)):
             if c:
                 p=(round((c[0]-offset[0])*scale),round((c[1]-offset[1])*scale));cv2.circle(im,p,round(c[2]*scale),color,1,cv2.LINE_AA);cv2.circle(im,p,2,color,-1)
@@ -134,7 +166,7 @@ class App:
         c=r.get('egg');cx,cy=(c[:2] if c else (w/2,h/2));size=max(100,int(c[2]*4)) if c else 200
         self.zx,self.zy=round(cx-size/2),round(cy-size/2);self.zscale=440/size
         crop=np.zeros((size,size,3),np.uint8);sx,sy=max(0,self.zx),max(0,self.zy);ex,ey=min(w,self.zx+size),min(h,self.zy+size)
-        if ex>sx and ey>sy:crop[sy-self.zy:ey-self.zy,sx-self.zx:ex-self.zx]=self.frame[sy:ey,sx:ex]
+        if ex>sx and ey>sy:crop[sy-self.zy:ey-self.zy,sx-self.zx:ex-self.zx]=shown[sy:ey,sx:ex]
         zoom=cv2.resize(crop,(440,440),interpolation=cv2.INTER_NEAREST)
         for k,col in [('egg',(70,230,70)),('oil',(0,180,255))]:overlay(zoom,r.get(k),col,self.zscale,(self.zx,self.zy))
         self.photos=[ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(im,cv2.COLOR_BGR2RGB))) for im in [full,zoom]]
@@ -225,12 +257,40 @@ class App:
         if not quiet:self.status.set('Saved session and CSV: '+str(self.out))
     def close(self):self.stop();self.save(quiet=True);self.cap.release();self.root.destroy()
 
+def default_output(video):
+    token=hashlib.sha256(str(Path(video).resolve()).encode()).hexdigest()[:8]
+    return Path(__file__).resolve().parent/'results'/(Path(video).stem+'_'+token)
+
+def browse_video(initial=None):
+    """Ask for an AVI. Returns None if cancelled."""
+    picker=tk.Tk();picker.withdraw()
+    try:
+        path=filedialog.askopenfilename(title='Choose a video for the egg & oil detector',initialdir=initial,
+                                        filetypes=[('AVI videos','*.avi *.AVI'),('All video files','*.avi *.AVI *.mp4 *.mov'),('All files','*')])
+    finally:picker.destroy()
+    return path or None
+
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--video',default=DEFAULT_VIDEO);parser.add_argument('--output',type=Path);args=parser.parse_args()
-    token=hashlib.sha256(str(Path(args.video).resolve()).encode()).hexdigest()[:8]
-    out=args.output or Path(__file__).resolve().parent/'results'/(Path(args.video).stem+'_'+token)
-    root=tk.Tk()
-    try:App(root,args.video,out);root.mainloop()
-    except Exception as err:messagebox.showerror('Detector error',str(err));raise
+    parser=argparse.ArgumentParser(description='Egg & oil detector. Without --video, a file browser opens.')
+    parser.add_argument('--video');parser.add_argument('--output',type=Path);args=parser.parse_args()
+    video=args.video;output=args.output
+    while True:
+        if not video:
+            video=browse_video()
+            if not video:return
+        root=tk.Tk();switch={'requested':False}
+        try:
+            app=App(root,video,output or default_output(video))
+        except Exception as err:
+            messagebox.showerror('Detector error',str(err),parent=root);root.destroy()
+            video=None;output=None;continue
+        def open_other():
+            switch['requested']=True;app.close()
+        ttk.Button(app.root.winfo_children()[0],text='Open another video…',command=open_other).pack(side='right')
+        root.title(root.title()+' — '+Path(video).name)
+        root.mainloop()
+        if not switch['requested']:return
+        initial=str(Path(video).parent);video=browse_video(initial);output=None
+        if not video:return
 if __name__=='__main__':main()
 

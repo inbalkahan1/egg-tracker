@@ -6,6 +6,7 @@ import cv2,numpy as np
 from egg_oil_detector import DEFAULT_VIDEO,circles,local_circle,detect_oil,angle
 cv2.setNumThreads(1)
 
+
 def atomic_json(path,obj):
  tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(obj,separators=(',',':')),encoding='utf-8');os.replace(tmp,path)
 
